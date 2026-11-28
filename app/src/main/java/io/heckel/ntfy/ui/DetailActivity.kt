@@ -26,8 +26,11 @@ import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.google.android.material.datepicker.CalendarConstraints
+import com.google.android.material.datepicker.MaterialDatePicker
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import io.heckel.ntfy.BuildConfig
@@ -51,6 +54,7 @@ import io.heckel.ntfy.util.displayName
 import io.heckel.ntfy.util.formatDateShort
 import io.heckel.ntfy.util.isDarkThemeOn
 import io.heckel.ntfy.util.randomSubscriptionId
+import io.heckel.ntfy.util.ripple
 import io.heckel.ntfy.util.topicShortUrl
 import io.heckel.ntfy.util.topicUrl
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +62,7 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.Date
 import kotlin.random.Random
 import androidx.core.view.size
@@ -96,6 +101,16 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
     private lateinit var messageBarText: TextInputEditText
     private lateinit var messageBarPublishButton: FloatingActionButton
     private lateinit var messageBarExpandButton: ImageButton
+    private lateinit var fastScroller: DateFastScrollerView
+    private lateinit var datePill: View
+    private lateinit var datePillText: TextView
+    private lateinit var scrollToTopButton: View
+
+    // Fast date navigation state
+    private val dateNavigator = NotificationDateNavigator()
+    private var isFastScrolling: Boolean = false
+    private var isScrollToTopVisible: Boolean = false
+    private val hideDatePillRunnable = Runnable { hideDatePill() }
 
     // Search state
     private var searchView: SearchView? = null
@@ -365,11 +380,21 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         val howToLink: View = findViewById(R.id.detail_how_to_link)
         viewModel.listFiltered(subscriptionId).observe(this) {
             it?.let { notifications ->
+                dateNavigator.update(notifications)
+                showHideJumpToDateMenuItem()
+
                 // Show list view
-                adapter.submitList(notifications.toMutableList())
+                adapter.submitList(notifications.toMutableList()) {
+                    updateScrollToTopVisibility()
+                }
                 if (notifications.isEmpty()) {
                     mainListContainer.visibility = View.GONE
                     noEntriesText.visibility = View.VISIBLE
+                    hideDatePill(immediate = true)
+                    setScrollToTopVisible(false, animate = false)
+                    if (this::fastScroller.isInitialized) {
+                        fastScroller.hideImmediately()
+                    }
                     // Show different text based on whether we're searching or not
                     if (isSearchActive && viewModel.hasSearchQuery()) {
                         noSearchResultsText.text = getString(R.string.detail_no_search_results)
@@ -445,11 +470,227 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
             // Ignore errors
         }
 
+        // Setup fast date navigation (scrubber, floating date pill, scroll-to-latest)
+        setupDateNavigation()
+
         // Setup FAB and message bar
         setupPublishUI()
 
         // Ensure options menu reflects loaded subscription (important for async shortcut/deep-link loads)
         showHideMenuItems()
+    }
+
+    private fun setupDateNavigation() {
+        fastScroller = findViewById(R.id.detail_fast_scroller)
+        datePill = findViewById(R.id.detail_date_pill)
+        datePillText = findViewById(R.id.detail_date_pill_text)
+        scrollToTopButton = findViewById(R.id.detail_scroll_to_top_button)
+
+        fastScroller.attachToRecyclerView(
+            rv = mainList,
+            labelProvider = { position -> formatDateLabelForPosition(position) },
+            onDragStateChanged = { dragging ->
+                isFastScrolling = dragging
+                if (dragging) {
+                    hideDatePill(immediate = true)
+                } else {
+                    val topPos = firstVisibleNotificationPosition()
+                    if (topPos != RecyclerView.NO_POSITION) {
+                        showDatePillForPosition(topPos)
+                    }
+                    updateScrollToTopVisibility()
+                }
+            }
+        )
+
+        datePill.setOnClickListener {
+            showDatePicker()
+        }
+
+        scrollToTopButton.setOnClickListener {
+            scrollToLatest()
+        }
+
+        mainList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                updateScrollToTopVisibility()
+                if (!isFastScrolling && dy != 0) {
+                    val topPos = firstVisibleNotificationPosition()
+                    if (topPos != RecyclerView.NO_POSITION) {
+                        showDatePillForPosition(topPos)
+                    }
+                }
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE && !isFastScrolling) {
+                    scheduleHideDatePill()
+                }
+            }
+        })
+    }
+
+    private fun firstVisibleNotificationPosition(): Int {
+        val lm = mainList.layoutManager as? LinearLayoutManager ?: return RecyclerView.NO_POSITION
+        val pos = lm.findFirstVisibleItemPosition()
+        return if (pos == RecyclerView.NO_POSITION) RecyclerView.NO_POSITION else pos
+    }
+
+    private fun formatDateLabelForPosition(position: Int): String? {
+        val date = dateNavigator.localDateAt(position) ?: return null
+        return NotificationDateNavigator.formatDateLabel(
+            date = date,
+            today = LocalDate.now(),
+            todayLabel = getString(R.string.detail_date_today),
+            yesterdayLabel = getString(R.string.detail_date_yesterday)
+        )
+    }
+
+    private fun showDatePillForPosition(position: Int, autoHideDelayMs: Long = DATE_PILL_HIDE_DELAY_MS) {
+        if (!this::datePill.isInitialized || isFastScrolling) return
+        val label = formatDateLabelForPosition(position) ?: return
+        datePillText.text = label
+        datePill.removeCallbacks(hideDatePillRunnable)
+        if (!datePill.isVisible) {
+            datePill.alpha = 0f
+            datePill.translationY = -12f * resources.displayMetrics.density
+            datePill.visibility = View.VISIBLE
+            datePill.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(150L)
+                .start()
+        } else if (datePill.alpha < 1f) {
+            datePill.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(120L)
+                .start()
+        }
+        datePill.postDelayed(hideDatePillRunnable, autoHideDelayMs)
+    }
+
+    private fun scheduleHideDatePill() {
+        if (!this::datePill.isInitialized || !datePill.isVisible) return
+        datePill.removeCallbacks(hideDatePillRunnable)
+        datePill.postDelayed(hideDatePillRunnable, DATE_PILL_HIDE_DELAY_MS)
+    }
+
+    private fun hideDatePill(immediate: Boolean = false) {
+        if (!this::datePill.isInitialized) return
+        datePill.removeCallbacks(hideDatePillRunnable)
+        if (immediate) {
+            datePill.animate().cancel()
+            datePill.visibility = View.GONE
+            datePill.alpha = 1f
+            datePill.translationY = 0f
+        } else if (datePill.isVisible) {
+            datePill.animate()
+                .alpha(0f)
+                .translationY(-10f * resources.displayMetrics.density)
+                .setDuration(200L)
+                .withEndAction {
+                    datePill.visibility = View.GONE
+                    datePill.translationY = 0f
+                }
+                .start()
+        }
+    }
+
+    private fun updateScrollToTopVisibility() {
+        if (!this::scrollToTopButton.isInitialized) return
+        val firstVisible = firstVisibleNotificationPosition()
+        val shouldShow = firstVisible != RecyclerView.NO_POSITION && firstVisible >= SCROLL_TO_TOP_THRESHOLD
+        setScrollToTopVisible(shouldShow, animate = true)
+    }
+
+    private fun setScrollToTopVisible(visible: Boolean, animate: Boolean) {
+        if (!this::scrollToTopButton.isInitialized) return
+        if (visible == isScrollToTopVisible && (scrollToTopButton.isVisible == visible)) return
+        isScrollToTopVisible = visible
+        scrollToTopButton.animate().cancel()
+        if (!animate) {
+            scrollToTopButton.visibility = if (visible) View.VISIBLE else View.GONE
+            scrollToTopButton.alpha = 1f
+            scrollToTopButton.translationY = 0f
+            return
+        }
+        if (visible) {
+            scrollToTopButton.alpha = 0f
+            scrollToTopButton.translationY = 16f * resources.displayMetrics.density
+            scrollToTopButton.visibility = View.VISIBLE
+            scrollToTopButton.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180L)
+                .start()
+        } else {
+            scrollToTopButton.animate()
+                .alpha(0f)
+                .translationY(16f * resources.displayMetrics.density)
+                .setDuration(160L)
+                .withEndAction {
+                    scrollToTopButton.visibility = View.GONE
+                    scrollToTopButton.translationY = 0f
+                }
+                .start()
+        }
+    }
+
+    private fun scrollToLatest() {
+        val firstVisible = firstVisibleNotificationPosition()
+        if (firstVisible > SMOOTH_SCROLL_SNAP_THRESHOLD) {
+            mainList.scrollToPosition(SMOOTH_SCROLL_SNAP_THRESHOLD)
+        }
+        mainList.smoothScrollToPosition(0)
+        hideDatePill()
+    }
+
+    private fun showDatePicker() {
+        if (dateNavigator.itemCount == 0) return
+        if (supportFragmentManager.findFragmentByTag(TAG_DATE_PICKER) != null) return
+
+        val minDate = dateNavigator.minUtcDayMillis ?: return
+        val maxDate = dateNavigator.maxUtcDayMillis ?: return
+        val currentTopPos = firstVisibleNotificationPosition().takeIf { it != RecyclerView.NO_POSITION } ?: 0
+        val currentSelection = dateNavigator.utcDayMillisAt(currentTopPos) ?: maxDate
+
+        val constraints = CalendarConstraints.Builder()
+            .setStart(minDate)
+            .setEnd(maxDate)
+            .setOpenAt(currentSelection)
+            .setValidator(dateNavigator.createDateValidator())
+            .build()
+
+        val picker = MaterialDatePicker.Builder.datePicker()
+            .setTitleText(R.string.detail_date_picker_title)
+            .setSelection(currentSelection)
+            .setCalendarConstraints(constraints)
+            .build()
+
+        picker.addOnPositiveButtonClickListener { selectedUtcMillis ->
+            jumpToUtcDay(selectedUtcMillis)
+        }
+        picker.show(supportFragmentManager, TAG_DATE_PICKER)
+    }
+
+    private fun jumpToUtcDay(utcDayMillis: Long) {
+        val targetPosition = dateNavigator.targetPositionForUtcDay(utcDayMillis) ?: return
+        val layoutManager = mainList.layoutManager as? LinearLayoutManager
+        if (layoutManager != null) {
+            layoutManager.scrollToPositionWithOffset(targetPosition, 0)
+        } else {
+            mainList.scrollToPosition(targetPosition)
+        }
+        mainList.post {
+            showDatePillForPosition(targetPosition, autoHideDelayMs = DATE_PILL_AFTER_JUMP_DELAY_MS)
+            updateScrollToTopVisibility()
+            if (this::fastScroller.isInitialized) {
+                fastScroller.showTemporarily()
+            }
+            val holder = mainList.findViewHolderForAdapterPosition(targetPosition)
+            holder?.itemView?.findViewById<View>(R.id.detail_item_layout)?.ripple(lifecycleScope)
+        }
     }
 
     private fun setupPublishUI() {
@@ -498,6 +739,16 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                 val layoutParams = view.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams
                 layoutParams.bottomMargin = systemBars.bottom + resources.getDimensionPixelSize(R.dimen.fab_margin)
+                view.layoutParams = layoutParams
+                insets
+            }
+
+            // Keep scroll-to-top pill above navigation bar when message bar is hidden
+            val baseScrollToTopMargin = (16 * resources.displayMetrics.density).toInt()
+            ViewCompat.setOnApplyWindowInsetsListener(scrollToTopButton) { view, insets ->
+                val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val layoutParams = view.layoutParams as androidx.constraintlayout.widget.ConstraintLayout.LayoutParams
+                layoutParams.bottomMargin = systemBars.bottom + baseScrollToTopMargin
                 view.layoutParams = layoutParams
                 insets
             }
@@ -600,6 +851,13 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         repository.detailViewSubscriptionId.set(0) // Mark as closed
     }
 
+    override fun onDestroy() {
+        if (this::datePill.isInitialized) {
+            datePill.removeCallbacks(hideDatePillRunnable)
+        }
+        super.onDestroy()
+    }
+
     private fun maybeCancelNotificationPopups(notifications: List<Notification>) {
         val notificationsWithPopups = notifications.filter { notification -> notification.notificationId != 0 }
         if (notificationsWithPopups.isNotEmpty()) {
@@ -686,10 +944,19 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         }
         
         // Show/hide menu items based on state
+        showHideJumpToDateMenuItem()
         showHideMutedUntilMenuItems()
         showHideCopyMenuItems()
         showHideConnectionErrorMenuItem()
         showHideOtherMenuItems()
+    }
+
+    private fun showHideJumpToDateMenuItem() {
+        if (!this::menu.isInitialized) return
+        runOnUiThread {
+            val jumpToDateItem = menu.findItem(R.id.detail_menu_jump_to_date)
+            jumpToDateItem?.isVisible = !isSearchActive && dateNavigator.itemCount > 0
+        }
     }
 
     private fun showHideOtherMenuItems() {
@@ -725,6 +992,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
+            R.id.detail_menu_jump_to_date -> {
+                showDatePicker()
+                true
+            }
             R.id.detail_menu_test -> {
                 onTestClick()
                 true
@@ -1090,10 +1361,15 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
     companion object {
         const val TAG = "NtfyDetailActivity"
+        const val TAG_DATE_PICKER = "NtfyDetailDatePicker"
         const val ACTION_OPEN_SHORTCUT = "io.heckel.ntfy.OPEN_SHORTCUT"
         const val EXTRA_SUBSCRIPTION_ID = "subscriptionId"
         const val EXTRA_SUBSCRIPTION_BASE_URL = "baseUrl"
         const val EXTRA_SUBSCRIPTION_TOPIC = "topic"
         const val EXTRA_SUBSCRIPTION_DISPLAY_NAME = "displayName"
+        private const val DATE_PILL_HIDE_DELAY_MS = 2200L
+        private const val DATE_PILL_AFTER_JUMP_DELAY_MS = 3000L
+        private const val SCROLL_TO_TOP_THRESHOLD = 4
+        private const val SMOOTH_SCROLL_SNAP_THRESHOLD = 15
     }
 }

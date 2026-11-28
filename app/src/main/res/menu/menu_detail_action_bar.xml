@@ -8,6 +8,12 @@
         app:showAsAction="always|collapseActionView"
         app:actionViewClass="androidx.appcompat.widget.SearchView" />
     <item
+        android:id="@+id/detail_menu_jump_to_date"
+        android:icon="@drawable/ic_calendar_today_white_24dp"
+        android:title="@string/detail_menu_jump_to_date"
+        android:visible="false"
+        app:showAsAction="ifRoom" />
+    <item
         android:id="@+id/detail_menu_connection_error"
         android:icon="@drawable/ic_warning_white_24dp"
         android:title="@string/main_menu_connection_error"

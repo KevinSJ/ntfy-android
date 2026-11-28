@@ -222,6 +222,13 @@
     <string name="detail_menu_unsubscribe">Unsubscribe</string>
     <string name="detail_menu_search">Search notifications</string>
     <string name="detail_menu_search_hint">Search in notifications</string>
+    <string name="detail_menu_jump_to_date">Jump to date</string>
+    <string name="detail_date_picker_title">Jump to date</string>
+    <string name="detail_date_today">Today</string>
+    <string name="detail_date_yesterday">Yesterday</string>
+    <string name="detail_scroll_to_top">Latest</string>
+    <string name="detail_scroll_to_top_description">Jump to latest notifications</string>
+    <string name="detail_date_pill_description">Current date, tap to jump to a date</string>
 
     <!-- Detail activity: Action mode -->
     <string name="detail_action_mode_menu_delete">Delete</string>

@@ -142,4 +142,38 @@ class NotificationDateNavigatorTest {
             NotificationDateNavigator.formatDateLabel(LocalDate.of(2025, 10, 3), today, "Today", "Yesterday", Locale.US)
         )
     }
+
+    @Test
+    fun buildSnapshot_handlesManySameDayItemsAndDstTransition() {
+        // 2026-11-01 is fall-back DST day (25 hours) in America/Los_Angeles
+        val notifications = mutableListOf<Notification>()
+        // 500 items on Nov 2
+        for (i in 0 until 500) {
+            notifications.add(notificationAt("nov2-$i", LocalDateTime.of(2026, 11, 2, 23, 0).minusMinutes(i.toLong()), pacific))
+        }
+        // 2 items on Nov 1 (fall-back DST day: late night and early morning)
+        notifications.add(notificationAt("nov1-late", LocalDateTime.of(2026, 11, 1, 23, 30), pacific))
+        notifications.add(notificationAt("nov1-early", LocalDateTime.of(2026, 11, 1, 0, 15), pacific))
+        // 1 item on Oct 31
+        notifications.add(notificationAt("oct31", LocalDateTime.of(2026, 10, 31, 23, 45), pacific))
+
+        val snapshot = NotificationDateNavigator.buildSnapshot(notifications, pacific)
+        val navigator = NotificationDateNavigator(pacific)
+        navigator.applySnapshot(snapshot)
+
+        assertEquals(503, navigator.itemCount)
+        assertEquals(3, navigator.distinctDayCount)
+        assertEquals(LocalDate.of(2026, 11, 2), navigator.localDateAt(0))
+        assertEquals(LocalDate.of(2026, 11, 2), navigator.localDateAt(499))
+        assertEquals(LocalDate.of(2026, 11, 1), navigator.localDateAt(500))
+        assertEquals(LocalDate.of(2026, 11, 1), navigator.localDateAt(501))
+        assertEquals(LocalDate.of(2026, 10, 31), navigator.localDateAt(502))
+
+        val nov2Utc = NotificationDateNavigator.localDateToUtcDayMillis(LocalDate.of(2026, 11, 2))
+        val nov1Utc = NotificationDateNavigator.localDateToUtcDayMillis(LocalDate.of(2026, 11, 1))
+        val oct31Utc = NotificationDateNavigator.localDateToUtcDayMillis(LocalDate.of(2026, 10, 31))
+        assertEquals(0, navigator.targetPositionForUtcDay(nov2Utc))
+        assertEquals(500, navigator.targetPositionForUtcDay(nov1Utc))
+        assertEquals(502, navigator.targetPositionForUtcDay(oct31Utc))
+    }
 }

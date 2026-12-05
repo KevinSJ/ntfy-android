@@ -145,6 +145,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:id="@+id/detail_no_notifications"
+            android:visibility="gone"
             app:layout_constraintBottom_toTopOf="@id/detail_message_bar"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintStart_toStartOf="parent"

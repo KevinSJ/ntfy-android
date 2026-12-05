@@ -16,6 +16,7 @@ import androidx.room.withTransaction
 import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.util.Log
 import io.heckel.ntfy.util.validUrl
+import kotlinx.coroutines.flow.Flow
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -143,6 +144,14 @@ class Repository(private val sharedPrefs: SharedPreferences, private val databas
 
     fun clearIconUri(uri: String) {
         notificationDao.clearIconUri(uri)
+    }
+
+    fun getNotificationsFlow(subscriptionId: Long): Flow<List<Notification>> {
+        return notificationDao.listFlow(subscriptionId)
+    }
+
+    fun getNotificationsFilteredFlow(subscriptionId: Long, query: String): Flow<List<Notification>> {
+        return notificationDao.listFlowFiltered(subscriptionId, query)
     }
 
     fun getNotificationsLiveData(subscriptionId: Long): LiveData<List<Notification>> {

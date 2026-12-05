@@ -142,7 +142,10 @@ data class SubscriptionWithMetadata(
     val lastActive: Long
 )
 
-@Entity(primaryKeys = ["id", "subscriptionId"])
+@Entity(
+    primaryKeys = ["id", "subscriptionId"],
+    indices = [Index(value = ["subscriptionId", "deleted", "timestamp"])]
+)
 data class Notification(
     @ColumnInfo(name = "id") val id: String,
     @ColumnInfo(name = "subscriptionId") val subscriptionId: Long,
@@ -246,13 +249,28 @@ class Converters {
 
     @TypeConverter
     fun toActionList(value: String?): List<Action>? {
-        val listType: Type = object : TypeToken<List<Action>?>() {}.type
-        return gson.fromJson(value, listType)
+        if (value.isNullOrEmpty() || value == "null") {
+            return null
+        }
+        if (value == "[]") {
+            return emptyList()
+        }
+        return gson.fromJson(value, ACTION_LIST_TYPE)
     }
 
     @TypeConverter
     fun fromActionList(list: List<Action>?): String {
+        if (list == null) {
+            return "null"
+        }
+        if (list.isEmpty()) {
+            return "[]"
+        }
         return gson.toJson(list)
+    }
+
+    companion object {
+        private val ACTION_LIST_TYPE: Type = object : TypeToken<List<Action>?>() {}.type
     }
 }
 
@@ -299,7 +317,7 @@ data class LogEntry(
 }
 
 @androidx.room.Database(
-    version = 18,
+    version = 19,
     entities = [
         Subscription::class,
         Notification::class,
@@ -345,6 +363,7 @@ abstract class Database : RoomDatabase() {
                     .addMigrations(MIGRATION_15_16)
                     .addMigrations(MIGRATION_16_17)
                     .addMigrations(MIGRATION_17_18)
+                    .addMigrations(MIGRATION_18_19)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 this.instance = instance
@@ -485,6 +504,12 @@ abstract class Database : RoomDatabase() {
                 db.execSQL("UPDATE Notification SET sequenceId = id WHERE sequenceId = ''")
             }
         }
+
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_Notification_subscriptionId_deleted_timestamp ON Notification (subscriptionId, deleted, timestamp)")
+            }
+        }
     }
 }
 
@@ -497,7 +522,7 @@ interface SubscriptionDao {
           COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
         GROUP BY s.id
         ORDER BY s.upAppId ASC, MAX(n.timestamp) DESC
     """)
@@ -510,7 +535,7 @@ interface SubscriptionDao {
           COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
         GROUP BY s.id
         ORDER BY s.upAppId ASC, MAX(n.timestamp) DESC
     """)
@@ -523,7 +548,7 @@ interface SubscriptionDao {
           COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
         WHERE s.baseUrl = :baseUrl AND s.topic = :topic
         GROUP BY s.id
     """)
@@ -536,7 +561,7 @@ interface SubscriptionDao {
           COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
         WHERE s.id = :subscriptionId
         GROUP BY s.id
     """)
@@ -549,7 +574,7 @@ interface SubscriptionDao {
           COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
         WHERE s.upConnectorToken = :connectorToken
         GROUP BY s.id
     """)
@@ -567,7 +592,7 @@ interface SubscriptionDao {
     @Query("""
         SELECT s.lastNotificationId
         FROM Subscription AS s
-        LEFT JOIN Notification AS n ON s.id = n.subscriptionId AND n.deleted != 1
+        LEFT JOIN Notification AS n ON s.id = n.subscriptionId AND n.deleted = 0
         WHERE s.id IN (:subscriptionIds) AND s.lastNotificationId IS NOT NULL
         GROUP BY s.id
         ORDER BY MAX(n.timestamp) DESC
@@ -598,13 +623,13 @@ interface NotificationDao {
     """)
     suspend fun listAfter(lastId: String, lastSubscriptionId: Long, limit: Int): List<Notification>
 
-    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted != 1 ORDER BY timestamp DESC LIMIT :limit")
+    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted = 0 ORDER BY timestamp DESC LIMIT :limit")
     suspend fun listRecentForSubscription(subscriptionId: Long, limit: Int): List<Notification>
 
     @Query("""
         SELECT n.* FROM notification AS n
         INNER JOIN subscription AS s ON n.subscriptionId = s.id
-        WHERE n.deleted != 1 AND s.upAppId IS NULL
+        WHERE n.deleted = 0 AND s.upAppId IS NULL
         ORDER BY n.timestamp DESC
         LIMIT :limit
     """)
@@ -615,20 +640,20 @@ interface NotificationDao {
         INNER JOIN (
             SELECT subscriptionId, MAX(timestamp) AS maxTs
             FROM notification
-            WHERE deleted != 1
+            WHERE deleted = 0
             GROUP BY subscriptionId
         ) AS latest ON n.subscriptionId = latest.subscriptionId AND n.timestamp = latest.maxTs
-        WHERE n.deleted != 1
+        WHERE n.deleted = 0
     """)
     suspend fun listLatestPerSubscription(): List<Notification>
 
-    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted != 1 ORDER BY timestamp DESC")
+    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted = 0 ORDER BY timestamp DESC")
     fun listFlow(subscriptionId: Long): Flow<List<Notification>>
 
     @Query("""
         SELECT * FROM notification
         WHERE subscriptionId = :subscriptionId
-        AND deleted != 1
+        AND deleted = 0
         AND (
             title LIKE '%' || :query || '%' COLLATE NOCASE
             OR message LIKE '%' || :query || '%' COLLATE NOCASE
@@ -641,7 +666,7 @@ interface NotificationDao {
     @Query("SELECT * FROM notification WHERE deleted = 1 AND attachment_contentUri <> ''")
     fun listDeletedWithAttachments(): List<Notification>
 
-    @Query("SELECT DISTINCT icon_contentUri FROM notification WHERE deleted != 1 AND icon_contentUri <> ''")
+    @Query("SELECT DISTINCT icon_contentUri FROM notification WHERE deleted = 0 AND icon_contentUri <> ''")
     fun listActiveIconUris(): List<String>
 
     @Query("UPDATE notification SET icon_contentUri = null WHERE icon_contentUri = :uri")

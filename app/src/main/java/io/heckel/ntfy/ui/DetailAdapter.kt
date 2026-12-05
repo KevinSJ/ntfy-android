@@ -45,14 +45,14 @@ import androidx.core.net.toUri
 
 class DetailAdapter(private val activity: Activity, private val lifecycleScope: CoroutineScope, private val repository: Repository, private val onClick: (Notification) -> Unit, private val onLongClick: (Notification) -> Unit) :
     ListAdapter<Notification, DetailAdapter.DetailViewHolder>(TopicDiffCallback) {
-    private val markwon: Markwon = MarkwonFactory.createForMessage(activity)
+    private val markwonLazy: Lazy<Markwon> = lazy { MarkwonFactory.createForMessage(activity) }
     val selected = mutableSetOf<String>() // Notification IDs
 
     /* Creates and inflates view and return TopicViewHolder. */
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DetailViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.fragment_detail_item, parent, false)
-        return DetailViewHolder(activity, lifecycleScope, repository, markwon, view, selected, onClick, onLongClick)
+        return DetailViewHolder(activity, lifecycleScope, repository, markwonLazy, view, selected, onClick, onLongClick)
     }
 
     /* Gets current topic and uses it to bind view. */
@@ -72,9 +72,10 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         }
 
         if (selected.isNotEmpty()) {
-            val listIds = currentList.map { notification -> notification.id }
-            val notificationPosition = listIds.indexOf(notificationId)
-            notifyItemChanged(notificationPosition)
+            val notificationPosition = currentList.indexOfFirst { it.id == notificationId }
+            if (notificationPosition >= 0) {
+                notifyItemChanged(notificationPosition)
+            }
         }
     }
 
@@ -83,7 +84,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         private val activity: Activity,
         private val lifecycleScope: CoroutineScope,
         private val repository: Repository,
-        private val markwon: Markwon,
+        private val markwonLazy: Lazy<Markwon>,
         itemView: View,
         private val selected: Set<String>,
         val onClick: (Notification) -> Unit,
@@ -118,7 +119,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             dateView.text = formatDateShort(notification.timestamp)
             if (notification.isMarkdown()) {
                 messageView.autoLinkMask = 0
-                markwon.setMarkdown(messageView, message.toString())
+                markwonLazy.value.setMarkdown(messageView, message.toString())
             } else {
                 messageView.autoLinkMask = Linkify.WEB_URLS
                 messageView.text = message
@@ -168,7 +169,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
 
         private fun maybeMarkdown(message: String, notification: Notification): CharSequence {
              if (notification.isMarkdown()) {
-                return markwon.toMarkdown(message)
+                return markwonLazy.value.toMarkdown(message)
             }
             return message
         }
@@ -204,35 +205,47 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
                 return
             }
             val attachment = notification.attachment
-            val image = attachment.contentUri != null && supportedImage(attachment.type) && previewableImage(attachmentFileStat)
-            val bitmap = if (image) attachment.contentUri.readBitmapFromUriOrNull(context) else null
-            maybeRenderAttachmentImage(context, bitmap, attachment)
-            maybeRenderAttachmentBox(context, notification, attachment, attachmentFileStat, bitmap)
+            val isPreviewableImage = attachment.contentUri != null && supportedImage(attachment.type) && previewableImage(attachmentFileStat)
+            maybeRenderAttachmentImage(context, isPreviewableImage, attachment)
+            maybeRenderAttachmentBox(context, notification, attachment, attachmentFileStat, isPreviewableImage)
         }
 
         private fun maybeRenderIcon(context: Context, notification: Notification, iconStat: FileInfo?) {
-            if (notification.icon == null || !previewableImage(iconStat)) {
+            val contentUri = notification.icon?.contentUri
+            if (contentUri == null || !previewableImage(iconStat)) {
+                Glide.with(context).clear(iconView)
                 iconView.visibility = View.GONE
                 return
             }
             try {
-                val icon = notification.icon
-                val bitmap = icon.contentUri?.readBitmapFromUri(context) ?: throw Exception("uri empty")
-                iconView.setImageBitmap(bitmap)
                 iconView.visibility = View.VISIBLE
+                Glide.with(context).load(contentUri).into(iconView)
             } catch (_: Exception) {
                 iconView.visibility = View.GONE
             }
         }
 
         private fun maybeRenderMenu(context: Context, notification: Notification, attachmentFileStat: FileInfo?) {
-            val menuButtonPopupMenu = maybeCreateMenuPopup(context, menuButton, notification, attachmentFileStat) // Heavy lifting not during on-click
-            if (menuButtonPopupMenu != null) {
-                menuButton.setOnClickListener { menuButtonPopupMenu.show() }
+            if (hasMenuOptions(notification, attachmentFileStat)) {
+                menuButton.setOnClickListener {
+                    maybeCreateMenuPopup(context, menuButton, notification, attachmentFileStat)?.show()
+                }
                 menuButton.visibility = View.VISIBLE
             } else {
+                menuButton.setOnClickListener(null)
                 menuButton.visibility = View.GONE
             }
+        }
+
+        private fun hasMenuOptions(notification: Notification, attachmentFileStat: FileInfo?): Boolean {
+            if (notification.click != "") return true
+            val attachment = notification.attachment ?: return false
+            val attachmentExists = attachmentFileStat != null
+            if (attachmentExists) return true
+            val expired = attachment.expires != null && attachment.expires < System.currentTimeMillis() / 1000
+            if (!expired) return true
+            val inProgress = attachment.progress in 0..99
+            return inProgress
         }
 
         private fun maybeRenderActions(context: Context, notification: Notification) {
@@ -271,16 +284,17 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             return button
         }
 
-        private fun maybeRenderAttachmentBox(context: Context, notification: Notification, attachment: Attachment, attachmentFileStat: FileInfo?, bitmap: Bitmap?) {
-            if (bitmap != null) {
+        private fun maybeRenderAttachmentBox(context: Context, notification: Notification, attachment: Attachment, attachmentFileStat: FileInfo?, isPreviewableImage: Boolean) {
+            if (isPreviewableImage) {
                 attachmentBoxView.visibility = View.GONE
                 return
             }
             attachmentInfoView.text = formatAttachmentDetails(context, attachment, attachmentFileStat)
             attachmentIconView.setImageResource(mimeTypeToIconResource(attachment.type))
-            val attachmentBoxPopupMenu = maybeCreateMenuPopup(context, attachmentBoxView, notification, attachmentFileStat) // Heavy lifting not during on-click
-            if (attachmentBoxPopupMenu != null) {
-                attachmentBoxView.setOnClickListener { attachmentBoxPopupMenu.show() }
+            if (hasMenuOptions(notification, attachmentFileStat)) {
+                attachmentBoxView.setOnClickListener {
+                    maybeCreateMenuPopup(context, attachmentBoxView, notification, attachmentFileStat)?.show()
+                }
             } else {
                 attachmentBoxView.setOnClickListener {
                     Toast
@@ -383,16 +397,18 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             }
         }
 
-        private fun maybeRenderAttachmentImage(context: Context, bitmap: Bitmap?, attachment: Attachment) {
-            if (bitmap == null) {
+        private fun maybeRenderAttachmentImage(context: Context, isPreviewableImage: Boolean, attachment: Attachment) {
+            val contentUri = attachment.contentUri
+            if (!isPreviewableImage || contentUri == null) {
+                Glide.with(context).clear(attachmentImageView)
                 attachmentImageView.visibility = View.GONE
                 return
             }
             try {
-                Glide.with(context).load(attachment.contentUri).fitCenter().into(attachmentImageView)
+                Glide.with(context).load(contentUri).fitCenter().into(attachmentImageView)
                 attachmentImageView.setOnClickListener {
-                    StfalconImageViewer.Builder<Any?>(context, listOf(bitmap)) { imageView, _ ->
-                        Glide.with(context).load(attachment.contentUri).into(imageView)
+                    StfalconImageViewer.Builder(context, listOf(contentUri)) { imageView, uri ->
+                        Glide.with(context).load(uri).into(imageView)
                     }
                         .allowZooming(true)
                         .withTransitionFrom(attachmentImageView)

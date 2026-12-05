@@ -1,0 +1,68 @@
+name: Android Release
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-debug:
+    name: Build & Publish Release (fdroidDebug)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testFdroidDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew assembleFdroidDebug
+
+      - name: Verify APK signing certificate
+        run: |
+          APK_PATH="app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk"
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK_PATH"
+
+      - name: Prepare release metadata and asset
+        id: release
+        run: |
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle | head -n 1)
+          TAG="v${VERSION_NAME}-debug.${GITHUB_RUN_NUMBER}"
+          APK_ASSET="ntfy-${TAG}-fdroid-debug.apk"
+          cp app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk "$APK_ASSET"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "asset=${APK_ASSET}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.release.outputs.tag }}" \
+            "${{ steps.release.outputs.asset }}" \
+            --target "${{ github.sha }}" \
+            --title "ntfy ${{ steps.release.outputs.tag }}" \
+            --generate-notes

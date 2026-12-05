@@ -79,6 +79,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalDate
 import java.util.Date
 import java.util.concurrent.TimeUnit
 import androidx.core.content.FileProvider
@@ -107,6 +108,9 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
     private var workManager: WorkManager? = null // Context-dependent
     private var dispatcher: NotificationDispatcher? = null // Context-dependent
     private var appBaseUrl: String? = null // Context-dependent
+    private var lastResumeDate: LocalDate? = null
+    private var lastResumeGlobalMutedUntil: Long? = null
+    private var lastSyncedSubscriptionsKey: List<Any?>? = null
 
     // Action mode stuff
     private var actionMode: ActionMode? = null
@@ -217,8 +221,8 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
         viewModel.list().observe(this) {
             it?.let { subscriptions ->
                 // Update main list
-                adapter.submitList(subscriptions as MutableList<Subscription>)
-                if (it.isEmpty()) {
+                adapter.submitList(subscriptions)
+                if (subscriptions.isEmpty()) {
                     mainListContainer.visibility = View.GONE
                     noEntries.visibility = View.VISIBLE
                 } else {
@@ -237,10 +241,21 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
                 showHideWebSocketBanner(subscriptions)
                 showHideWebSocketReconnectBanner()
 
-                // Keep dynamic app shortcuts and home screen widgets synced
-                lifecycleScope.launch(Dispatchers.IO) {
-                    AppShortcutManager.refreshDynamicShortcuts(this@MainActivity, repository)
-                    io.heckel.ntfy.widget.AppWidgetUpdater.updateAllNow(this@MainActivity)
+                // Keep dynamic app shortcuts and home screen widgets synced only when
+                // subscription metadata (not transient connection state) changes.
+                val syncKey = subscriptions.map { s ->
+                    listOf(s.id, s.baseUrl, s.topic, s.displayName, s.icon, s.lastActive, s.newCount, s.totalCount, s.upAppId)
+                }
+                if (syncKey != lastSyncedSubscriptionsKey) {
+                    lastSyncedSubscriptionsKey = syncKey
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        AppShortcutManager.refreshDynamicShortcuts(
+                            context = this@MainActivity,
+                            repository = repository,
+                            preloadedSubscriptions = subscriptions
+                        )
+                        io.heckel.ntfy.widget.AppWidgetUpdater.updateAllNow(this@MainActivity)
+                    }
                 }
             }
         }
@@ -409,7 +424,14 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
         showHideNotificationMenuItems()
         showHideConnectionErrorMenuItem(repository.getConnectionDetails())
         showHideNoNetworkBanner()
-        redrawList()
+        val today = LocalDate.now()
+        val globalMutedUntil = repository.getGlobalMutedUntil()
+        val needsRedraw = lastResumeDate != null && (lastResumeDate != today || lastResumeGlobalMutedUntil != globalMutedUntil)
+        lastResumeDate = today
+        lastResumeGlobalMutedUntil = globalMutedUntil
+        if (needsRedraw) {
+            redrawList()
+        }
     }
 
     private fun showHideBatteryBanner(subscriptions: List<Subscription>) {

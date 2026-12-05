@@ -74,7 +74,7 @@ class DetailViewModel(private val repository: Repository) : ViewModel() {
             }
         }
             .flowOn(Dispatchers.Default)
-            .asLiveData(viewModelScope.coroutineContext)
+            .asLiveData(viewModelScope.coroutineContext, timeoutInMs = 0L)
 
         cachedSubscriptionId = subscriptionId
         cachedStateLiveData = liveData

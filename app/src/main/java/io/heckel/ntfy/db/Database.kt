@@ -142,9 +142,14 @@ data class SubscriptionWithMetadata(
     val lastActive: Long
 )
 
+data class SubscriptionInstantStatus(
+    val id: Long,
+    val instant: Boolean
+)
+
 @Entity(
     primaryKeys = ["id", "subscriptionId"],
-    indices = [Index(value = ["subscriptionId", "deleted", "timestamp"])]
+    indices = [Index(value = ["subscriptionId", "deleted", "timestamp", "notificationId"])]
 )
 data class Notification(
     @ColumnInfo(name = "id") val id: String,
@@ -317,7 +322,7 @@ data class LogEntry(
 }
 
 @androidx.room.Database(
-    version = 19,
+    version = 20,
     entities = [
         Subscription::class,
         Notification::class,
@@ -364,6 +369,7 @@ abstract class Database : RoomDatabase() {
                     .addMigrations(MIGRATION_16_17)
                     .addMigrations(MIGRATION_17_18)
                     .addMigrations(MIGRATION_18_19)
+                    .addMigrations(MIGRATION_19_20)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 this.instance = instance
@@ -510,6 +516,13 @@ abstract class Database : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_Notification_subscriptionId_deleted_timestamp ON Notification (subscriptionId, deleted, timestamp)")
             }
         }
+
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_Notification_subscriptionId_deleted_timestamp")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_Notification_subscriptionId_deleted_timestamp_notificationId ON Notification (subscriptionId, deleted, timestamp, notificationId)")
+            }
+        }
     }
 }
 
@@ -518,8 +531,8 @@ interface SubscriptionDao {
     @Query("""
         SELECT 
           s.id, s.baseUrl, s.topic, s.instant, s.mutedUntil, s.minPriority, s.autoDelete, s.insistent, s.lastNotificationId, s.icon, s.upAppId, s.upConnectorToken, s.displayName, s.dedicatedChannels,
-          COUNT(n.id) totalCount, 
-          COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
+          COUNT(n.timestamp) totalCount, 
+          COUNT(CASE WHEN n.notificationId != 0 THEN 1 END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
         LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
@@ -531,8 +544,8 @@ interface SubscriptionDao {
     @Query("""
         SELECT 
           s.id, s.baseUrl, s.topic, s.instant, s.mutedUntil, s.minPriority, s.autoDelete, s.insistent, s.lastNotificationId, s.icon, s.upAppId, s.upConnectorToken, s.displayName, s.dedicatedChannels,
-          COUNT(n.id) totalCount, 
-          COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
+          COUNT(n.timestamp) totalCount, 
+          COUNT(CASE WHEN n.notificationId != 0 THEN 1 END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
         LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
@@ -541,11 +554,17 @@ interface SubscriptionDao {
     """)
     suspend fun list(): List<SubscriptionWithMetadata>
 
+    @Query("SELECT id, instant FROM Subscription")
+    fun listInstantStatusFlow(): Flow<List<SubscriptionInstantStatus>>
+
+    @Query("SELECT id, instant FROM Subscription")
+    suspend fun listInstantStatus(): List<SubscriptionInstantStatus>
+
     @Query("""
         SELECT 
           s.id, s.baseUrl, s.topic, s.instant, s.mutedUntil, s.minPriority, s.autoDelete, s.insistent, s.lastNotificationId, s.icon, s.upAppId, s.upConnectorToken, s.displayName, s.dedicatedChannels,
-          COUNT(n.id) totalCount, 
-          COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
+          COUNT(n.timestamp) totalCount, 
+          COUNT(CASE WHEN n.notificationId != 0 THEN 1 END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
         LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
@@ -557,8 +576,8 @@ interface SubscriptionDao {
     @Query("""
         SELECT 
           s.id, s.baseUrl, s.topic, s.instant, s.mutedUntil, s.minPriority, s.autoDelete, s.insistent, s.lastNotificationId, s.icon, s.upAppId, s.upConnectorToken, s.displayName, s.dedicatedChannels,
-          COUNT(n.id) totalCount, 
-          COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
+          COUNT(n.timestamp) totalCount, 
+          COUNT(CASE WHEN n.notificationId != 0 THEN 1 END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
         LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
@@ -570,8 +589,8 @@ interface SubscriptionDao {
     @Query("""
         SELECT 
           s.id, s.baseUrl, s.topic, s.instant, s.mutedUntil, s.minPriority, s.autoDelete, s.insistent, s.lastNotificationId, s.icon, s.upAppId, s.upConnectorToken, s.displayName, s.dedicatedChannels,
-          COUNT(n.id) totalCount, 
-          COUNT(CASE n.notificationId WHEN 0 THEN NULL ELSE n.id END) newCount, 
+          COUNT(n.timestamp) totalCount, 
+          COUNT(CASE WHEN n.notificationId != 0 THEN 1 END) newCount, 
           IFNULL(MAX(n.timestamp),0) AS lastActive
         FROM Subscription AS s
         LEFT JOIN Notification AS n ON s.id=n.subscriptionId AND n.deleted = 0
@@ -684,11 +703,11 @@ interface NotificationDao {
     @Query("SELECT * FROM notification WHERE id = :notificationId")
     fun get(notificationId: String): Notification?
 
-    @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId")
-    fun markAllAsRead(subscriptionId: Long)
+    @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId AND notificationId != 0")
+    fun markAllAsRead(subscriptionId: Long): Int
 
-    @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId")
-    fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String)
+    @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId AND notificationId != 0")
+    fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String): Int
 
     @Query("UPDATE notification SET deleted = 1 WHERE id = :notificationId")
     fun markAsDeleted(notificationId: String)

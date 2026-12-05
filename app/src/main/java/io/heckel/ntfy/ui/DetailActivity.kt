@@ -840,15 +840,23 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
     override fun onPause() {
         super.onPause()
-        Log.d(TAG, "onPause hook: Removing 'notificationId' from all notifications for $subscriptionId")
+        val currentSubscriptionId = subscriptionId
+        if (isFinishing && currentSubscriptionId != 0L) {
+            // Immediately cancel any in-flight full-list load or markAllAsRead-triggered re-query
+            // so closing DetailActivity never competes with MainActivity for SQLite/CPU.
+            viewModel.listState(currentSubscriptionId).removeObservers(this)
+        }
+        Log.d(TAG, "onPause hook: Removing 'notificationId' from all notifications for $currentSubscriptionId")
         val appContext = applicationContext
         GlobalScope.launch(Dispatchers.IO) {
             // Note: This is here and not in onDestroy/onStop, because we want to clear notifications as early
             // as possible, so that we don't see the "new" bubble in the main list anymore.
-            repository.markAllAsRead(subscriptionId)
-            AppWidgetUpdater.updateAllNow(appContext)
+            val updatedRows = repository.markAllAsRead(currentSubscriptionId)
+            if (updatedRows > 0) {
+                AppWidgetUpdater.updateAllNow(appContext)
+            }
         }
-        Log.d(TAG, "onPause hook: Marking subscription $subscriptionId as 'not open'")
+        Log.d(TAG, "onPause hook: Marking subscription $currentSubscriptionId as 'not open'")
         repository.detailViewSubscriptionId.set(0) // Mark as closed
     }
 
@@ -993,6 +1001,14 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
+            android.R.id.home -> {
+                if (!isTaskRoot) {
+                    finish()
+                    true
+                } else {
+                    super.onOptionsItemSelected(item)
+                }
+            }
             R.id.detail_menu_jump_to_date -> {
                 showDatePicker()
                 true

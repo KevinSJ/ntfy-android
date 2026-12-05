@@ -191,14 +191,15 @@ object AppShortcutManager {
     suspend fun refreshDynamicShortcuts(
         context: Context,
         repository: Repository = Repository.getInstance(context),
-        forceUpdate: Boolean = false
+        forceUpdate: Boolean = false,
+        preloadedSubscriptions: List<Subscription>? = null
     ) {
         refreshMutex.withLock {
             try {
                 val appContext = context.applicationContext
                 val appBaseUrl = appContext.getString(R.string.app_base_url)
                 val maxCount = getMaxDynamicShortcutCount(appContext)
-                val subscriptions = repository.getSubscriptions()
+                val subscriptions = preloadedSubscriptions ?: repository.getSubscriptions()
                 val pinnedIds = repository.getPinnedShortcutSubscriptionIds()
 
                 // Prune pinned IDs that no longer reference a valid non-UnifiedPush subscription

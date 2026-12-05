@@ -17,6 +17,8 @@ import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.util.Log
 import io.heckel.ntfy.util.validUrl
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -41,19 +43,25 @@ class Repository(private val sharedPrefs: SharedPreferences, private val databas
     }
 
     fun getSubscriptionsLiveData(): LiveData<List<Subscription>> {
-        return subscriptionDao
-            .listFlow()
-            .asLiveData()
-            .combineWith(connectionDetailsLiveData) { subscriptionsWithMetadata, _ ->
-                toSubscriptionList(subscriptionsWithMetadata.orEmpty())
+        val source = subscriptionDao.listFlow().asLiveData()
+        val result = MediatorLiveData<List<Subscription>>()
+        result.addSource(source) { subscriptionsWithMetadata ->
+            result.value = toSubscriptionList(subscriptionsWithMetadata.orEmpty())
+        }
+        result.addSource(connectionDetailsLiveData) {
+            source.value?.let { subscriptionsWithMetadata ->
+                result.value = toSubscriptionList(subscriptionsWithMetadata)
             }
+        }
+        return result
     }
 
     fun getSubscriptionIdsWithInstantStatusLiveData(): LiveData<Set<Pair<Long, Boolean>>> {
         return subscriptionDao
-            .listFlow()
-            .asLiveData()
+            .listInstantStatusFlow()
             .map { list -> list.map { Pair(it.id, it.instant) }.toSet() }
+            .distinctUntilChanged()
+            .asLiveData()
     }
 
     suspend fun getSubscriptions(): List<Subscription> {
@@ -62,7 +70,7 @@ class Repository(private val sharedPrefs: SharedPreferences, private val databas
 
     suspend fun getSubscriptionIdsWithInstantStatus(): Set<Pair<Long, Boolean>> {
         return subscriptionDao
-            .list()
+            .listInstantStatus()
             .map { Pair(it.id, it.instant) }.toSet()
     }
 
@@ -222,12 +230,12 @@ class Repository(private val sharedPrefs: SharedPreferences, private val databas
         notificationDao.markAllAsDeleted(subscriptionId)
     }
 
-    fun markAllAsRead(subscriptionId: Long) {
-        notificationDao.markAllAsRead(subscriptionId)
+    fun markAllAsRead(subscriptionId: Long): Int {
+        return notificationDao.markAllAsRead(subscriptionId)
     }
 
-    fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String) {
-        notificationDao.markAsReadBySequenceId(subscriptionId, sequenceId)
+    fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String): Int {
+        return notificationDao.markAsReadBySequenceId(subscriptionId, sequenceId)
     }
 
     fun markAsDeletedIfOlderThan(subscriptionId: Long, olderThanTimestamp: Long) {

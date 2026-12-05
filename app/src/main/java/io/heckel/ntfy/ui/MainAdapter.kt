@@ -11,13 +11,13 @@ import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.bumptech.glide.Glide
 import io.heckel.ntfy.BuildConfig
 import io.heckel.ntfy.R
 import io.heckel.ntfy.db.ConnectionState
 import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.db.Subscription
 import io.heckel.ntfy.util.displayName
-import io.heckel.ntfy.util.readBitmapFromUriOrNull
 import java.text.DateFormat
 import java.util.*
 
@@ -30,12 +30,14 @@ class MainAdapter(
 ) :
     ListAdapter<Subscription, MainAdapter.SubscriptionViewHolder>(TopicDiffCallback) {
     val selected = mutableSetOf<Long>() // Subscription IDs
+    private val dateFormat: DateFormat = DateFormat.getDateInstance(DateFormat.SHORT)
+    private val timeFormat: DateFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
 
     /* Creates and inflates view and return TopicViewHolder. */
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SubscriptionViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.fragment_main_item, parent, false)
-        return SubscriptionViewHolder(view, repository, selected, onClick, onLongClick, countDrawable, onPrimaryColor)
+        return SubscriptionViewHolder(view, repository, selected, onClick, onLongClick, countDrawable, onPrimaryColor, dateFormat, timeFormat)
     }
 
     /* Gets current topic and uses it to bind view. */
@@ -52,9 +54,10 @@ class MainAdapter(
         }
 
         if (selected.isNotEmpty()) {
-            val listIds = currentList.map { subscription -> subscription.id }
-            val subscriptionPosition = listIds.indexOf(subscriptionId)
-            notifyItemChanged(subscriptionPosition)
+            val subscriptionPosition = currentList.indexOfFirst { it.id == subscriptionId }
+            if (subscriptionPosition >= 0) {
+                notifyItemChanged(subscriptionPosition)
+            }
         }
     }
 
@@ -66,7 +69,9 @@ class MainAdapter(
         val onClick: (Subscription) -> Unit,
         val onLongClick: (Subscription) -> Unit,
         private val countDrawable: Drawable,
-        private val onPrimaryColor: Int
+        private val onPrimaryColor: Int,
+        private val dateFormat: DateFormat,
+        private val timeFormat: DateFormat
     ) :
         RecyclerView.ViewHolder(itemView) {
         private var subscription: Subscription? = null
@@ -95,25 +100,32 @@ class MainAdapter(
             if (subscription.instant && subscription.connectionDetails.state == ConnectionState.CONNECTING) {
                 statusMessage += ", " + context.getString(R.string.main_item_status_reconnecting)
             }
-            val date = Date(subscription.lastActive * 1000)
-            val dateStr = DateFormat.getDateInstance(DateFormat.SHORT).format(date)
-            val moreThanOneDay = System.currentTimeMillis()/1000 - subscription.lastActive > 24 * 60 * 60
-            val sameDay = dateStr == DateFormat.getDateInstance(DateFormat.SHORT).format(Date()) // Omg this is horrible
             val dateText = if (subscription.lastActive == 0L) {
                 ""
-            } else if (sameDay) {
-                DateFormat.getTimeInstance(DateFormat.SHORT).format(date)
-            } else if (!moreThanOneDay) {
-                context.getString(R.string.main_item_date_yesterday)
             } else {
-                dateStr
+                val nowMillis = System.currentTimeMillis()
+                val date = Date(subscription.lastActive * 1000)
+                val dateStr = dateFormat.format(date)
+                val moreThanOneDay = nowMillis / 1000 - subscription.lastActive > 24 * 60 * 60
+                val sameDay = dateStr == dateFormat.format(Date(nowMillis))
+                if (sameDay) {
+                    timeFormat.format(date)
+                } else if (!moreThanOneDay) {
+                    context.getString(R.string.main_item_date_yesterday)
+                } else {
+                    dateStr
+                }
             }
             val globalMutedUntil = repository.getGlobalMutedUntil()
             val showMutedForeverIcon = (subscription.mutedUntil == 1L || globalMutedUntil == 1L) && !isUnifiedPush
             val showMutedUntilIcon = !showMutedForeverIcon && (subscription.mutedUntil > 1L || globalMutedUntil > 1L) && !isUnifiedPush
             if (subscription.icon != null) {
-                imageView.setImageBitmap(subscription.icon.readBitmapFromUriOrNull(context))
+                Glide.with(context)
+                    .load(subscription.icon)
+                    .error(R.drawable.ic_sms_gray_24dp)
+                    .into(imageView)
             } else {
+                Glide.with(context).clear(imageView)
                 imageView.setImageResource(R.drawable.ic_sms_gray_24dp)
             }
             nameView.text = displayName(appBaseUrl, subscription)

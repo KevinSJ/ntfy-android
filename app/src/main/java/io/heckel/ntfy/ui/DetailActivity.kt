@@ -378,13 +378,14 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         val noSearchResultsText: TextView = findViewById(R.id.detail_no_notifications_text)
         val howToIntro: View = findViewById(R.id.detail_how_to_intro)
         val howToLink: View = findViewById(R.id.detail_how_to_link)
-        viewModel.listFiltered(subscriptionId).observe(this) {
-            it?.let { notifications ->
-                dateNavigator.update(notifications)
+        viewModel.listState(subscriptionId).observe(this) { state ->
+            state?.let {
+                val notifications = it.notifications
+                dateNavigator.applySnapshot(it.dateSnapshot)
                 showHideJumpToDateMenuItem()
 
                 // Show list view
-                adapter.submitList(notifications.toMutableList()) {
+                adapter.submitList(notifications) {
                     updateScrollToTopVisibility()
                 }
                 if (notifications.isEmpty()) {
@@ -859,10 +860,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
     }
 
     private fun maybeCancelNotificationPopups(notifications: List<Notification>) {
-        val notificationsWithPopups = notifications.filter { notification -> notification.notificationId != 0 }
-        if (notificationsWithPopups.isNotEmpty()) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                notificationsWithPopups.forEach { notification ->
+        if (notifications.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            notifications.forEach { notification ->
+                if (notification.notificationId != 0) {
                     notifier?.cancel(notification)
                     // Do NOT remove the notificationId here, we need that for the UI indicators; we'll remove it in onPause()
                 }

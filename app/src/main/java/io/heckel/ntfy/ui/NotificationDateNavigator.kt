@@ -20,54 +20,42 @@ import kotlin.math.abs
 class NotificationDateNavigator(
     private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
-    private var localDatesByPosition: List<LocalDate> = emptyList()
-    private var utcDayToFirstPosition: LinkedHashMap<Long, Int> = linkedMapOf()
-    private var sortedUtcDays: LongArray = LongArray(0)
+    class Snapshot internal constructor(
+        internal val localDatesByPosition: List<LocalDate>,
+        internal val utcDayToFirstPosition: Map<Long, Int>,
+        internal val sortedUtcDays: LongArray
+    ) {
+        companion object {
+            val EMPTY = Snapshot(emptyList(), emptyMap(), LongArray(0))
+        }
+    }
+
+    private var snapshot: Snapshot = Snapshot.EMPTY
 
     val itemCount: Int
-        get() = localDatesByPosition.size
+        get() = snapshot.localDatesByPosition.size
 
     val distinctDayCount: Int
-        get() = sortedUtcDays.size
+        get() = snapshot.sortedUtcDays.size
 
     val minUtcDayMillis: Long?
-        get() = sortedUtcDays.firstOrNull()
+        get() = snapshot.sortedUtcDays.firstOrNull()
 
     val maxUtcDayMillis: Long?
-        get() = sortedUtcDays.lastOrNull()
+        get() = snapshot.sortedUtcDays.lastOrNull()
 
     fun update(notifications: List<Notification>) {
-        if (notifications.isEmpty()) {
-            localDatesByPosition = emptyList()
-            utcDayToFirstPosition = linkedMapOf()
-            sortedUtcDays = LongArray(0)
-            return
-        }
+        applySnapshot(buildSnapshot(notifications, zoneId))
+    }
 
-        val dates = ArrayList<LocalDate>(notifications.size)
-        val firstPosMap = LinkedHashMap<Long, Int>()
-        for (index in notifications.indices) {
-            val localDate = Instant.ofEpochSecond(notifications[index].timestamp)
-                .atZone(zoneId)
-                .toLocalDate()
-            dates.add(localDate)
-            val utcDayMillis = localDateToUtcDayMillis(localDate)
-            if (!firstPosMap.containsKey(utcDayMillis)) {
-                firstPosMap[utcDayMillis] = index
-            }
-        }
-
-        val sorted = firstPosMap.keys.toLongArray()
-        Arrays.sort(sorted)
-
-        localDatesByPosition = dates
-        utcDayToFirstPosition = firstPosMap
-        sortedUtcDays = sorted
+    fun applySnapshot(snapshot: Snapshot) {
+        this.snapshot = snapshot
     }
 
     fun localDateAt(position: Int): LocalDate? {
-        if (position < 0 || position >= localDatesByPosition.size) return null
-        return localDatesByPosition[position]
+        val dates = snapshot.localDatesByPosition
+        if (position < 0 || position >= dates.size) return null
+        return dates[position]
     }
 
     fun utcDayMillisAt(position: Int): Long? {
@@ -79,29 +67,71 @@ class NotificationDateNavigator(
      * or if that exact day has no notifications, the first notification on the nearest available day.
      */
     fun targetPositionForUtcDay(utcDayMillis: Long): Int? {
-        utcDayToFirstPosition[utcDayMillis]?.let { return it }
-        if (sortedUtcDays.isEmpty()) return null
+        val current = snapshot
+        current.utcDayToFirstPosition[utcDayMillis]?.let { return it }
+        val sorted = current.sortedUtcDays
+        if (sorted.isEmpty()) return null
 
-        val insertionPoint = Arrays.binarySearch(sortedUtcDays, utcDayMillis)
+        val insertionPoint = Arrays.binarySearch(sorted, utcDayMillis)
         val idx = if (insertionPoint >= 0) insertionPoint else -(insertionPoint + 1)
 
         val nearestDay = when {
-            idx <= 0 -> sortedUtcDays.first()
-            idx >= sortedUtcDays.size -> sortedUtcDays.last()
+            idx <= 0 -> sorted.first()
+            idx >= sorted.size -> sorted.last()
             else -> {
-                val older = sortedUtcDays[idx - 1]
-                val newer = sortedUtcDays[idx]
+                val older = sorted[idx - 1]
+                val newer = sorted[idx]
                 if (abs(utcDayMillis - older) <= abs(newer - utcDayMillis)) older else newer
             }
         }
-        return utcDayToFirstPosition[nearestDay]
+        return current.utcDayToFirstPosition[nearestDay]
     }
 
     fun createDateValidator(): NotificationDateValidator {
-        return NotificationDateValidator(sortedUtcDays.copyOf())
+        return NotificationDateValidator(snapshot.sortedUtcDays.copyOf())
     }
 
     companion object {
+        fun buildSnapshot(
+            notifications: List<Notification>,
+            zoneId: ZoneId = ZoneId.systemDefault()
+        ): Snapshot {
+            if (notifications.isEmpty()) {
+                return Snapshot.EMPTY
+            }
+
+            val dates = ArrayList<LocalDate>(notifications.size)
+            val firstPosMap = LinkedHashMap<Long, Int>()
+
+            // Cache current local day's [startSec, endSec) bounds to avoid repeated timezone
+            // conversions for consecutive notifications falling on the same calendar day.
+            var cachedDate: LocalDate? = null
+            var cachedDayStartSec = Long.MAX_VALUE
+            var cachedDayEndSec = Long.MIN_VALUE
+
+            for (index in notifications.indices) {
+                val ts = notifications[index].timestamp
+                val localDate = if (cachedDate != null && ts >= cachedDayStartSec && ts < cachedDayEndSec) {
+                    cachedDate
+                } else {
+                    val computed = Instant.ofEpochSecond(ts).atZone(zoneId).toLocalDate()
+                    cachedDate = computed
+                    cachedDayStartSec = computed.atStartOfDay(zoneId).toEpochSecond()
+                    cachedDayEndSec = computed.plusDays(1).atStartOfDay(zoneId).toEpochSecond()
+                    val utcDayMillis = localDateToUtcDayMillis(computed)
+                    if (!firstPosMap.containsKey(utcDayMillis)) {
+                        firstPosMap[utcDayMillis] = index
+                    }
+                    computed
+                }
+                dates.add(localDate)
+            }
+
+            val sorted = firstPosMap.keys.toLongArray()
+            Arrays.sort(sorted)
+
+            return Snapshot(dates, firstPosMap, sorted)
+        }
         fun localDateToUtcDayMillis(date: LocalDate): Long {
             return date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         }

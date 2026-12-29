@@ -52,7 +52,7 @@ import io.heckel.ntfy.R
 import io.heckel.ntfy.app.Application
 import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.db.Subscription
-import io.heckel.ntfy.firebase.FirebaseMessenger
+import io.heckel.ntfy.firebase.DeviceRegistrar
 import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.msg.DownloadManager
 import io.heckel.ntfy.msg.DownloadType
@@ -70,6 +70,7 @@ import io.heckel.ntfy.util.isDarkThemeOn
 import io.heckel.ntfy.util.isIgnoringBatteryOptimizations
 import io.heckel.ntfy.util.isNetworkAvailable
 import io.heckel.ntfy.util.maybeSplitTopicUrl
+import io.heckel.ntfy.util.needsLocalNetworkPermission
 import io.heckel.ntfy.util.randomSubscriptionId
 import io.heckel.ntfy.util.shortUrl
 import io.heckel.ntfy.util.topicShortUrl
@@ -78,6 +79,7 @@ import io.heckel.ntfy.work.PollWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 import java.util.Date
@@ -94,7 +96,6 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
     private val repository by lazy { (application as Application).repository }
     private val api by lazy { ApiService(this) }
     private val poller by lazy { Poller(api, repository) }
-    private val messenger = FirebaseMessenger()
 
     // UI elements
     private lateinit var menu: Menu
@@ -392,9 +393,6 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
         // Create notification channels right away, so we can configure them immediately after installing the app
         dispatcher?.init()
 
-        // Subscribe to control Firebase channel (so we can re-start the foreground service if it dies)
-        messenger.subscribe(ApiService.CONTROL_TOPIC)
-
         // Darrkkkk mode
         AppCompatDelegate.setDefaultNightMode(repository.getDarkMode())
 
@@ -404,18 +402,34 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
         schedulePeriodicDeleteWorker()
 
         // Permissions
-        maybeRequestNotificationPermission()
+        maybeRequestPermissions()
 
         // FIXME 2026-05-04: Remove this migration after 1 month
         migrateSubscriptionIconsFromCache()
     }
 
-    private fun maybeRequestNotificationPermission() {
-        // Android 13 (SDK 33) requires that we ask for permission to post notifications
-        // https://developer.android.com/develop/ui/views/notifications/notification-permission
+    private fun maybeRequestPermissions() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val permissions = mutableListOf<String>()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_DENIED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+            // Android 13 (SDK 33) requires that we ask for permission to post notifications
+            // https://developer.android.com/develop/ui/views/notifications/notification-permission
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_DENIED) {
+                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+
+            // Existing subscriptions to self-hosted servers may be on the local network (new ones ask in AddFragment)
+            val hasSelfHostedSubscriptions = repository.getSubscriptions().any { it.baseUrl != appBaseUrl }
+            if (hasSelfHostedSubscriptions && needsLocalNetworkPermission(this@MainActivity)) {
+                permissions.add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            }
+
+            // Only one permission request can be active at a time, so we ask for everything at once
+            if (permissions.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    ActivityCompat.requestPermissions(this@MainActivity, permissions.toTypedArray(), 0)
+                }
+            }
         }
     }
 
@@ -752,11 +766,8 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
         )
         viewModel.add(subscription)
 
-        // Subscribe to Firebase topic if ntfy.sh (even if instant, just to be sure!)
-        if (baseUrl == appBaseUrl) {
-            Log.d(TAG, "Subscribing to Firebase topic $topic")
-            messenger.subscribe(topic)
-        }
+        // Subscribe to Firebase topic if main server (app base URL), even if instant, just to be sure, while on FCM topic delivery
+        DeviceRegistrar.getInstance(this).maybeSubscribe(subscription)
 
         // Fetch cached messages
         lifecycleScope.launch(Dispatchers.IO) {

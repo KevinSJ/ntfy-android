@@ -1,2 +1,2 @@
 Bug fixes + maintenance:
-* Fix copying multiple selected messages including their timestamps (#1926, thanks to @podtor for reporting)
+* Shrink and optimize the app with R8, which makes the download about half as large (ntfy-android#228)

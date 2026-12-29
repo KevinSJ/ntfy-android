@@ -64,6 +64,11 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         return getItem(position)
     }
 
+    fun selectAll() {
+        selected.addAll(currentList.map { notification -> notification.id })
+        notifyItemRangeChanged(0, currentList.size)
+    }
+
     fun toggleSelection(notificationId: String) {
         if (selected.contains(notificationId)) {
             selected.remove(notificationId)
@@ -407,12 +412,22 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             try {
                 Glide.with(context).load(contentUri).fitCenter().into(attachmentImageView)
                 attachmentImageView.setOnClickListener {
+                    val viewedNotificationId = notification?.id
                     StfalconImageViewer.Builder(context, listOf(contentUri)) { imageView, uri ->
                         Glide.with(context).load(uri).into(imageView)
                     }
                         .allowZooming(true)
                         .withTransitionFrom(attachmentImageView)
                         .withHiddenStatusBar(false)
+                        .withDismissListener {
+                            // The viewer hides the thumbnail while it is open and only shows it again in its
+                            // own close animation. With predictive back (targetSdk 36), system back dismisses
+                            // the dialog without running that animation, leaving the thumbnail invisible.
+                            // Skip if this view holder has since been rebound to another notification.
+                            if (notification?.id == viewedNotificationId) {
+                                attachmentImageView.visibility = View.VISIBLE
+                            }
+                        }
                         .show()
                 }
                 attachmentImageView.visibility = View.VISIBLE

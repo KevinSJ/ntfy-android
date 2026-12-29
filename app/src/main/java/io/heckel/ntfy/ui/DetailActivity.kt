@@ -39,7 +39,7 @@ import io.heckel.ntfy.app.Application
 import io.heckel.ntfy.db.Notification
 import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.db.Subscription
-import io.heckel.ntfy.firebase.FirebaseMessenger
+import io.heckel.ntfy.firebase.DeviceRegistrar
 import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.msg.NotificationService
 import io.heckel.ntfy.msg.Poller
@@ -52,6 +52,7 @@ import io.heckel.ntfy.util.dangerButton
 import io.heckel.ntfy.util.decodeMessage
 import io.heckel.ntfy.util.displayName
 import io.heckel.ntfy.util.formatDateShort
+import io.heckel.ntfy.util.formatTitle
 import io.heckel.ntfy.util.isDarkThemeOn
 import io.heckel.ntfy.util.randomSubscriptionId
 import io.heckel.ntfy.util.ripple
@@ -80,7 +81,7 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
     private val repository by lazy { (application as Application).repository }
     private val api by lazy { ApiService(this) }
     private val poller by lazy { Poller(api, repository) }
-    private val messenger = FirebaseMessenger()
+    private val registrar by lazy { DeviceRegistrar.getInstance(this) }
     private var notifier: NotificationService? = null // Context-dependent
     private var appBaseUrl: String? = null // Context-dependent
 
@@ -134,6 +135,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem): Boolean {
             return when (item.itemId) {
+                R.id.detail_action_mode_select_all -> {
+                    onMultiSelectAllClick()
+                    true
+                }
                 R.id.detail_action_mode_copy -> {
                     onMultiCopyClick()
                     true
@@ -270,7 +275,9 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         lifecycleScope.launch(Dispatchers.IO) {
             var subscription = repository.getSubscription(baseUrl, topic)
             if (subscription == null) {
-                val instant = baseUrl != appBaseUrl
+                // Same rule as the subscribe dialog (AddFragment): without Firebase (F-Droid flavor),
+                // instant delivery is the only way messages arrive, and its toggle is hidden there
+                val instant = !BuildConfig.FIREBASE_AVAILABLE || baseUrl != appBaseUrl
                 subscription = Subscription(
                     id = randomSubscriptionId(),
                     baseUrl = baseUrl,
@@ -293,11 +300,8 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 repository.addSubscription(subscription)
                 AppShortcutManager.refreshDynamicShortcuts(this@DetailActivity, repository)
 
-                // Subscribe to Firebase topic if ntfy.sh (even if instant, just to be sure!)
-                if (baseUrl == appBaseUrl) {
-                    Log.d(TAG, "Subscribing to Firebase topic $topic")
-                    messenger.subscribe(topic)
-                }
+                // Subscribe to Firebase topic if main server (app base URL), even if instant, just to be sure, while on FCM topic delivery
+                registrar.maybeSubscribe(subscription)
 
                 // Fetch cached messages
                 try {
@@ -1272,9 +1276,7 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                     repository.removeSubscription(subscription)
                     AppShortcutManager.onSubscriptionRemoved(appContext, subscription.id, repository)
                     AppWidgetUpdater.updateAllNow(appContext)
-                    if (subscriptionBaseUrl == appBaseUrl) {
-                        messenger.unsubscribe(subscriptionTopic)
-                    }
+                    registrar.maybeUnsubscribe(subscription)
                 }
                 finish()
             }
@@ -1324,13 +1326,22 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         }
     }
 
+    private fun onMultiSelectAllClick() {
+        Log.d(TAG, "Selecting all notifications")
+        adapter.selectAll()
+        actionMode?.title = adapter.selected.size.toString()
+    }
+
     private fun onMultiCopyClick() {
         Log.d(TAG, "Copying multiple notifications to clipboard")
 
         lifecycleScope.launch(Dispatchers.IO) {
             val content = adapter.selected.joinToString("\n\n") { notificationId ->
                 val notification = repository.getNotification(notificationId)
-                notification?.let { decodeMessage(it) }.orEmpty() // Message only, no timestamp, see ntfy#1926
+                notification?.let {
+                    // Title line (with tag emojis, as on the card) if there is one, then the message; no timestamp, see ntfy#1926
+                    if (it.title != "") formatTitle(it) + "\n" + decodeMessage(it) else decodeMessage(it)
+                }.orEmpty()
             }
             runOnUiThread {
                 copyToClipboard(this@DetailActivity, "notifications", content)

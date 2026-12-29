@@ -8,10 +8,9 @@ import com.google.gson.annotations.SerializedName
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
-import io.heckel.ntfy.R
 import io.heckel.ntfy.app.Application
 import io.heckel.ntfy.db.Repository
-import io.heckel.ntfy.firebase.FirebaseMessenger
+import io.heckel.ntfy.firebase.DeviceRegistrar
 import io.heckel.ntfy.msg.NotificationService
 import io.heckel.ntfy.util.AppShortcutManager
 import io.heckel.ntfy.util.CertUtil
@@ -26,7 +25,7 @@ class Backuper(val context: Context) {
     private val gson = Gson()
     private val resolver = context.applicationContext.contentResolver
     private val repository = (context.applicationContext as Application).repository
-    private val messenger = FirebaseMessenger()
+    private val registrar = DeviceRegistrar.getInstance(context)
     private val notifier = NotificationService(context)
 
     suspend fun backup(
@@ -157,11 +156,8 @@ class Backuper(val context: Context) {
 
         // Apply non-database side effects only after the database transaction has committed
         applySettings(restoredSettings)
-        val appBaseUrl = context.getString(R.string.app_base_url)
         restoredSubscriptions.forEach { subscription ->
-            if (subscription.baseUrl == appBaseUrl) {
-                messenger.subscribe(subscription.topic)
-            }
+            registrar.maybeSubscribe(subscription)
             if (subscription.dedicatedChannels) {
                 notifier.createSubscriptionNotificationChannels(subscription)
                 // TODO Backup/restore individual notification channel settings
